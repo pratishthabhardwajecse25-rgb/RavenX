@@ -1,107 +1,242 @@
-import 'dotenv/config';
-import fs from 'node:fs';
-import path from 'node:path';
-import { createServer } from 'node:http';
-import express, { type Express } from 'express';
-import { createApp, addErrorHandler } from './app.js';
-import { closeDatabase, initDatabase } from './database.js';
+export type CandidateStage = 'new' | 'screening' | 'interview' | 'offer' | 'hired' | 'rejected';
+export type JobStatus = 'active' | 'draft' | 'closed';
 
-const isProduction = process.argv.includes('--production') || process.env.NODE_ENV === 'production';
-const port = Number(process.env.PORT || 5173);
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error('[TalentIQ] PORT must be an integer between 1 and 65535.');
-  process.exit(1);
+export interface EducationEntry {
+  degree: string;
+  field?: string;
+  institution?: string;
+  year?: string;
 }
 
-async function start(): Promise<void> {
-  initDatabase();
-  const app: Express = createApp();
-  const httpServer = createServer(app);
+export interface ExperienceEntry {
+  title: string;
+  company?: string;
+  start?: string;
+  end?: string;
+  description?: string;
+}
 
-  if (!isProduction) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: { server: httpServer },
-      },
-      appType: 'custom',
-    });
-    app.use(vite.middlewares);
-    app.use('*', async (req, res, next) => {
-      if (req.originalUrl.startsWith('/api')) {
-        next();
-        return;
-      }
-      try {
-        const templatePath = path.resolve(process.cwd(), 'index.html');
-        const template = fs.readFileSync(templatePath, 'utf-8');
-        const html = await vite.transformIndexHtml(req.originalUrl, template);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
-      } catch (error) {
-        vite.ssrFixStacktrace(error as Error);
-        next(error);
-      }
-    });
-  } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
-    const indexPath = path.join(distPath, 'index.html');
-    if (!fs.existsSync(indexPath)) {
-      console.error('[TalentIQ] Production build not found. Run "npm run build" first.');
-      process.exit(1);
-    }
-    app.use(
-      express.static(distPath, {
-        index: false,
-        maxAge: '1h',
-        setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html')) res.setHeader('Cache-Control', 'no-cache');
-        },
-      }),
-    );
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) {
-        next();
-        return;
-      }
-      res.sendFile(indexPath);
-    });
-  }
+export interface Candidate {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  location: string | null;
+  title: string | null;
+  summary: string | null;
+  skills: string[];
+  education: EducationEntry[];
+  experience: ExperienceEntry[];
+  yearsExperience: number;
+  resumeText?: string;
+  stage: CandidateStage;
+  source: string;
+  isSample: boolean;
+  createdAt: string;
+  updatedAt: string;
+  resumeCount?: number;
+  matchCount?: number;
+  averageMatchScore?: number | null;
+  latestJobId?: string | null;
+  latestJobTitle?: string | null;
+  latestJobScore?: number | null;
+}
 
-  addErrorHandler(app);
-  httpServer.on('error', (error: NodeJS.ErrnoException) => {
-    if (error.code === 'EADDRINUSE') {
-      console.error(`[TalentIQ] Port ${port} is already in use. Set PORT in .env to a free port.`);
-    } else {
-      console.error('[TalentIQ] Server error:', error);
-    }
-    process.exit(1);
-  });
-  httpServer.listen(port, '0.0.0.0', () => {
-    console.log('');
-    console.log('  TalentIQ is running');
-    console.log(`  → http://localhost:${port}`);
-    console.log(`  → API health: http://localhost:${port}/api/health`);
-    if (!isProduction) console.log('  → One server · API + Vite middleware · HMR enabled');
-    console.log('');
-  });
+export interface ResumeRecord {
+  id: string;
+  candidateId: string | null;
+  originalName: string;
+  fileType: string;
+  fileSize: number;
+  status: 'processed' | 'failed';
+  errorMessage: string | null;
+  textLength: number;
+  isSample: boolean;
+  createdAt: string;
+  storedName?: string;
+  resumeText?: string;
+  candidateName?: string | null;
+}
 
-  const shutdown = (signal: string) => {
-    console.log(`\n[TalentIQ] ${signal} received. Shutting down…`);
-    httpServer.close(() => {
-      closeDatabase();
-      process.exit(0);
-    });
-    setTimeout(() => {
-      closeDatabase();
-      process.exit(0);
-    }, 4000).unref();
+export interface Job {
+  id: string;
+  title: string;
+  department: string;
+  location: string;
+  employmentType: string;
+  description: string;
+  requiredSkills: string[];
+  preferredSkills: string[];
+  minExperience: number;
+  maxExperience: number;
+  educationRequirement: string;
+  status: JobStatus;
+  isSample: boolean;
+  createdAt: string;
+  updatedAt: string;
+  candidateCount?: number;
+  averageMatchScore?: number | null;
+}
+
+export interface MatchWeights {
+  skills: number;
+  experience: number;
+  education: number;
+  keywords: number;
+}
+
+export interface MatchFactor {
+  key: 'skills' | 'experience' | 'education' | 'keywords';
+  label: string;
+  score: number;
+  weight: number;
+  contribution: number;
+  detail: string;
+}
+
+export interface MatchExplanation {
+  summary: string;
+  factors: MatchFactor[];
+  methodology: string;
+}
+
+export interface StoredMatch {
+  id: string;
+  candidateId: string;
+  jobId: string;
+  overallScore: number;
+  skillsScore: number;
+  experienceScore: number;
+  educationScore: number;
+  keywordScore: number;
+  matchedSkills: string[];
+  missingSkills: string[];
+  missingRequiredSkills: string[];
+  strengths: string[];
+  gaps: string[];
+  reviewFlags: string[];
+  explanation: MatchExplanation;
+  weights: MatchWeights;
+  source: 'deterministic';
+  createdAt: string;
+  candidate?: Candidate;
+  job?: Job;
+}
+
+export interface CandidateDetail extends Candidate {
+  resumes: ResumeRecord[];
+  matches: StoredMatch[];
+}
+
+export interface JobRankings {
+  job: Job;
+  matches: StoredMatch[];
+  candidateCount: number;
+  lastRunAt: string | null;
+}
+
+export interface AiSuggestion {
+  kind: 'resume_summary' | 'job_analysis' | 'match_explanation' | 'interview_questions' | 'connection_test';
+  suggestion: string;
+  provider: 'gemini';
+  model: string;
+  generatedAt: string;
+  disclaimer: string;
+}
+
+export interface AiStatus {
+  provider: 'gemini';
+  configured: boolean;
+  enabled: boolean;
+  model: string;
+  localMatchingAvailable: boolean;
+}
+
+export interface AppSettings {
+  weights: MatchWeights;
+  ai: { enabled: boolean; model: string };
+  apiKeyConfigured: boolean;
+  sampleData: { candidates: number; jobs: number; resumes: number };
+  provider: 'gemini';
+  system: {
+    apiBase: string;
+    database: string;
+    runtime: string;
+    environment: string;
+    maxUploadMb: number;
+    aiKeyConfigured: boolean;
   };
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
-start().catch((error) => {
-  console.error('[TalentIQ] Failed to start:', error);
-  process.exit(1);
-});
+export interface ActivityItem {
+  id: string;
+  type: string;
+  message: string;
+  candidate_id: string | null;
+  job_id: string | null;
+  meta: string;
+  is_sample: number;
+  created_at: string;
+}
+
+export interface DashboardData {
+  stats: {
+    totalCandidates: number;
+    activeJobs: number;
+    resumesProcessed: number;
+    averageMatchScore: number | null;
+    resumesThisWeek: number;
+    interviewStageRate: number;
+    offerConversion: number;
+    sampleCandidates: number;
+  };
+  pipeline: { stage: CandidateStage; label: string; count: number }[];
+  matchBands: { label: string; range: string; count: number; color: string }[];
+  activeJobs: Job[];
+  topMatches: StoredMatch[];
+  recentActivity: ActivityItem[];
+  recentCandidates: Candidate[];
+  trend: { date: string; label: string; resumes: number; matches: number; pipeline: number }[];
+  skills: { skill: string; count: number }[];
+  sampleData: { candidates: number; jobs: number; resumes: number };
+}
+
+export interface AnalyticsData {
+  summary: {
+    totalCandidates: number;
+    activeJobs: number;
+    totalJobs: number;
+    resumesProcessed: number;
+    failedResumes: number;
+    averageMatchScore: number | null;
+    matchedCandidates: number;
+    sampleCandidates: number;
+  };
+  stages: { stage: CandidateStage; label: string; count: number }[];
+  seniority: { label: string; count: number }[];
+  skills: { skill: string; count: number }[];
+  matchBands: { label: string; range: string; count: number; color: string }[];
+  jobs: Job[];
+  pipeline: {
+    total: number;
+    inScreening: number;
+    inInterview: number;
+    offers: number;
+    hired: number;
+    rejected: number;
+    interviewsOrBeyond: number;
+    offerRate: number;
+    resumeSuccessRate: number;
+  };
+  trend: { date: string; label: string; resumes: number; matches: number; pipeline: number }[];
+  recentActivity: ActivityItem[];
+  scoreBandLabel: string | null;
+}
+
+export interface UploadResult {
+  resume: ResumeRecord;
+  candidate: Candidate;
+  match: StoredMatch | null;
+  warnings: string[];
+  duplicateCandidate: boolean;
+}
